@@ -81,6 +81,10 @@ class AutomacaoADB:
         """
         for tentativa in range(5):
             tree = dump_ui_xml()
+            if existe_texto_na_tela(["Ops!", "Autorização negada", "não foi possível", "sessão expirada"], tree=tree, contem=True):
+                logging.warning("⚠️ Pop-up de erro detectado em garantir_tela_inicial(). Fechando...")
+                clicar_por_texto(["Entendi", "OK", "Fechar"], timeout=2, classe="ViewGroup", contem=True, delay_pos=1.5)
+                continue
             if existe_texto_na_tela(["Escolher o titulo", "Confirmar e finalizar"], tree=tree, contem=True):
                 logging.info("🎴 App já está aberto na tela da cartela! Indo direto para análise...")
                 return "CARTELA"
@@ -514,10 +518,27 @@ class AutomacaoADB:
                 sleep(1.5)
                 continue
 
-            # Se por algum motivo voltou para 'Complete seu pedido' sem aviso, aborta o ciclo para reabrir direito
+            # Trata pop-up de erro genérico do app (ex.: 'Ops!', 'Autorização negada!', 'Erro')
+            if existe_texto_na_tela(["Ops!", "Autorização negada", "não foi possível", "sessão expirada"], tree=tree, contem=True):
+                logging.warning("⚠️ Pop-up de erro detectado no app. Fechando aviso e reavaliando tela...")
+                self.reportar_estado(70, "⚠️ Erro detectado no app. Recuperando fluxo...")
+                clicar_por_texto(["Entendi", "OK", "Fechar"], timeout=4, contem=True, delay_pos=1.5)
+                tree = dump_ui_xml()
+                if tree is None:
+                    continue
+
+            # Se voltou para o Carrinho, Home ou 'Complete seu pedido', sai do ciclo de leitura para retomar o fluxo
+            if existe_texto_na_tela(["Quero 1", "Quero 2", "Outra quantidade"], tree=tree, contem=True):
+                logging.warning("🛒 App retornou para a tela do Carrinho. Saindo da leitura de cartela para refazer seleção...")
+                return "VOLTOU_TELA_ANTERIOR"
+
+            if existe_texto_na_tela(["Participe e Concorra", "Acessar conta", "Seu saldo"], tree=tree, contem=True):
+                logging.warning("🏠 App retornou para a Home/Login. Saindo da leitura de cartela para retomar fluxo...")
+                return "VOLTOU_TELA_ANTERIOR"
+
             if existe_texto_na_tela("Complete seu pedido", tree=tree, contem=True):
                 logging.warning("⚠️ Tela voltou para 'Complete seu pedido'. Reiniciando fluxo de seleção...")
-                return "REINICIAR_FLUXO"
+                return "VOLTOU_TELA_ANTERIOR"
 
             aviso_res = self._tratar_avisos_xml(tree, cartelas_ate_aviso)
             if aviso_res == "REINICIAR_FLUXO":
@@ -793,6 +814,11 @@ def main():
                         resultado = robo.iniciar_por_dashboard()
                     else:
                         resultado = False
+
+                if resultado == "VOLTOU_TELA_ANTERIOR":
+                    logging.info("🔄 App voltou para tela anterior (Carrinho/Home/Modal). Retomando fluxo sem espera...")
+                    sleep(1.5)
+                    continue
 
                 if resultado == "REINICIAR_FLUXO":
                     logging.info("🔄 Retornando para a tela inicial (Home) antes da espera de 900s...")
