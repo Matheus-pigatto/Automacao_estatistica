@@ -241,11 +241,12 @@ def test_adb_limites_cards_e_qtd_modal():
     </hierarchy>"""
     xml_carrinho_hiper_topo = """<?xml version="1.0" encoding="UTF-8"?>
     <hierarchy rotation="0">
-      <node text="Vale Cap" class="android.view.View" bounds="[652,72][764,109]" />
-      <node text="HiperXCAP" class="android.widget.TextView" bounds="[42,216][1362,254]" />
-      <node content-desc="Quero 1" class="android.view.ViewGroup" bounds="[42,916][158,970]" />
-      <node text="Vale Cap" class="android.widget.TextView" bounds="[42,1143][1362,1181]" />
-      <node content-desc="Quero 1" class="android.view.ViewGroup" bounds="[42,1846][158,1900]" />
+      <node text="Vale Cap" class="android.view.View" bounds="[652,373][764,410]" />
+      <node text="HiperXCAP" class="android.widget.TextView" bounds="[244,517][1160,555]" />
+      <node content-desc="Quero 1" class="android.view.ViewGroup" bounds="[244,1217][360,1271]" />
+      <node text="Vale Cap" class="android.widget.TextView" bounds="[244,1444][1160,1482]" />
+      <node text="Sorteio: Título Vale Cap" class="android.widget.TextView" bounds="[244,1509][1196,1536]" />
+      <node content-desc="Quero 1" class="android.view.ViewGroup" bounds="[244,2144][360,2198]" />
     </hierarchy>"""
     xml_modal = """<?xml version="1.0" encoding="UTF-8"?>
     <hierarchy rotation="0">
@@ -260,8 +261,8 @@ def test_adb_limites_cards_e_qtd_modal():
     assert limites1["hiperxcap"] == (1146, 2250)
 
     limites2 = robo._obter_limites_cards_carrinho(ET.ElementTree(ET.fromstring(xml_carrinho_hiper_topo)))
-    assert limites2["hiperxcap"] == (216, 1143)
-    assert limites2["valecap"] == (1143, 2250)
+    assert limites2["hiperxcap"] == (517, 1444)
+    assert limites2["valecap"] == (1444, 2250)
 
     qtd_modal = robo._extrair_qtd_modal_pedido(ET.ElementTree(ET.fromstring(xml_modal)))
     assert qtd_modal == 3

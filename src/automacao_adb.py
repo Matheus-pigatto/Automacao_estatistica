@@ -151,12 +151,26 @@ class AutomacaoADB:
         return clicar_por_texto("Participe e Concorra", timeout=10, delay_pos=2.5)
 
     def _obter_limites_cards_carrinho(self, tree) -> dict[str, tuple[int, int]]:
-        """Retorna os limites verticais (min_y, max_y) dos cards Vale Cap e HiperXCAP, independente da ordem."""
-        no_vale = encontrar_no_xml(tree, "Vale Cap", contem=True, min_y=150)
-        no_hiper = encontrar_no_xml(tree, "HiperXCAP", contem=True, min_y=150)
+        """Retorna os limites verticais (min_y, max_y) dos cards Vale Cap e HiperXCAP, ignorando a barra superior."""
+        y_vale = None
+        y_hiper = None
 
-        y_vale = parse_bounds(no_vale.attrib.get("bounds", ""))[1] if no_vale is not None else None
-        y_hiper = parse_bounds(no_hiper.attrib.get("bounds", ""))[1] if no_hiper is not None else None
+        if tree is not None:
+            for el in tree.iter("node"):
+                txt = el.attrib.get("text", "").strip()
+                if not txt:
+                    continue
+                x1, y1, _, y2, _, _ = parse_bounds(el.attrib.get("bounds", ""))
+                if y2 <= y1:
+                    continue
+                low = txt.lower()
+                # Ignora a barra superior centralizada ('Vale Cap' em x1 >= 400) e aceita o título do card (x1 < 400) ou 'Sorteio:'
+                if "título vale cap" in low or (low == "vale cap" and x1 < 400):
+                    if y_vale is None or y1 < y_vale:
+                        y_vale = y1
+                elif "sorteio: hiperxcap" in low or (low == "hiperxcap" and x1 < 400):
+                    if y_hiper is None or y1 < y_hiper:
+                        y_hiper = y1
 
         if y_vale is not None and y_hiper is not None:
             if y_vale < y_hiper:
@@ -266,9 +280,16 @@ class AutomacaoADB:
         min_y, max_y = limites[chave_card]
 
         self.reportar_estado(45, f"Selecionando {qtd} título(s) ({tipo_cap})...")
-        if not clicar_por_texto(f"Quero {qtd}", timeout=10, min_y=min_y, max_y=max_y, delay_pos=1.5):
-            logging.error(f"❌ Botão 'Quero {qtd}' não encontrado dentro do card '{chave_card}' (y={min_y}..{max_y}).")
-            return False
+        if not clicar_por_texto(f"Quero {qtd}", timeout=4, min_y=min_y, max_y=max_y, delay_pos=1.5):
+            # Caso o card inferior esteja parcialmente fora da tela, rola para baixo e recalcula os limites
+            swipe_adb(720, 1800, 720, 1100, 400)
+            sleep(1.2)
+            tree = dump_ui_xml()
+            limites = self._obter_limites_cards_carrinho(tree) if tree is not None else {"valecap": (150, 2250), "hiperxcap": (150, 2250)}
+            min_y, max_y = limites[chave_card]
+            if not clicar_por_texto(f"Quero {qtd}", timeout=6, min_y=min_y, max_y=max_y, delay_pos=1.5):
+                logging.error(f"❌ Botão 'Quero {qtd}' não encontrado dentro do card '{chave_card}' (y={min_y}..{max_y}).")
+                return False
 
         self.reportar_estado(55, "Avançando para o pedido...")
         if not clicar_por_texto("Continuar", timeout=10, delay_pos=2.5):
