@@ -113,9 +113,10 @@ class AutomacaoADB:
             self.reportar_estado(25, "Login confirmado. Acessando área de compra...")
             return True
 
-        if not clicar_por_texto(["Acessar conta", "Acesse sua conta"], timeout=10, contem=False, delay_pos=2.0):
-            logging.error("❌ Botão 'Acessar conta' não encontrado no XML.")
-            return False
+        if not existe_texto_na_tela("Número do CPF", tree=tree, contem=True):
+            if not clicar_por_texto("Acessar conta", timeout=10, contem=False, delay_pos=2.5):
+                logging.error("❌ Botão 'Acessar conta' não encontrado no XML.")
+                return False
 
         self.reportar_estado(20, "Preenchendo CPF e senha...")
         cpf, senha = self.carregar_credenciais()

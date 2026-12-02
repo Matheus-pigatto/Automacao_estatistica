@@ -66,6 +66,8 @@ class AbaRobo:
                     if proc_existente is not None and proc_existente.poll() is None:
                         st.warning("⚠️ O robô já está em execução em segundo plano.")
                     else:
+                        # Garante que não haja outra instância órfã de automacao_adb.py rodando em paralelo
+                        self.encerrar_fn()
                         self.db.atualizar_estado_robo(
                             tipo=tipo_jogo,
                             quantidade=int(qtd),
