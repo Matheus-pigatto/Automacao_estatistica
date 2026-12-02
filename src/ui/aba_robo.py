@@ -61,13 +61,20 @@ class AbaRobo:
         with col_ctrl:
             with st.container(border=True):
                 st.subheader("⚡ Controle")
-                if st.button("🚀 Iniciar Busca", key="start", type="primary", use_container_width=True):
-                    proc_existente = st.session_state.get("robo_processo")
-                    if proc_existente is not None and proc_existente.poll() is None:
-                        st.warning("⚠️ O robô já está em execução em segundo plano.")
+                proc_existente = st.session_state.get("robo_processo")
+                busca_ativa = (
+                    estado.get("status") == "PROCESSANDO"
+                    or (proc_existente is not None and proc_existente.poll() is None)
+                )
+                if busca_ativa:
+                    st.info("🔒 Busca ativa em andamento. Clique em **Encerrar Busca** para liberar um novo início.")
+
+                if st.button("🚀 Iniciar Busca", key="start", type="primary", use_container_width=True, disabled=busca_ativa):
+                    estado_atual = self.db.obter_estado_robo()
+                    proc_atual = st.session_state.get("robo_processo")
+                    if estado_atual.get("status") == "PROCESSANDO" or (proc_atual is not None and proc_atual.poll() is None):
+                        st.warning("⚠️ Já existe uma busca ativa (`PROCESSANDO`). Encerre-a antes de iniciar outra.")
                     else:
-                        # Garante que não haja outra instância órfã de automacao_adb.py rodando em paralelo
-                        self.encerrar_fn()
                         self.db.atualizar_estado_robo(
                             tipo=tipo_jogo,
                             quantidade=int(qtd),
@@ -82,6 +89,7 @@ class AbaRobo:
                             cwd=PROJECT_ROOT,
                         )
                         st.success(f"Busca iniciada ({tipo_sel} | {qtd} cartela(s) | corte ≤ {media_corte:.2f}).")
+                        st.rerun()
 
                 if st.button("🛑 Encerrar Busca", key="stop_busca", use_container_width=True):
                     qtd_enc = self.encerrar_fn()

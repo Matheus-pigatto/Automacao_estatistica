@@ -790,10 +790,35 @@ def limparFotos():
     return True
 
 
+def _adquirir_lock_robo():
+    """Garante instância única do robô via arquivo de lock exclusivo (db/robo.lock)."""
+    lock_path = os.path.join(DB_DIR, "robo.lock")
+    try:
+        os.makedirs(DB_DIR, exist_ok=True)
+        fp = open(lock_path, "a+")
+        fp.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+        fp.truncate(0)
+        fp.write(str(os.getpid()))
+        fp.flush()
+        return fp
+    except OSError:
+        return None
+
+
 def main():
+    _lock_fp = _adquirir_lock_robo()
+    if _lock_fp is None:
+        logging.warning("⚠️ Já existe outro robô em execução (lock ativo em db/robo.lock). Encerrando instância duplicada.")
+        return
+
     logging.info("🔌 Conectando ao dispositivo Android via ADB (100% XML + segundo plano)...")
     if not garantir_conexao_adb(timeout=120):
         logging.error("❌ Não foi possível conectar ao BlueStacks via ADB.")
+        atualizar_estado_robo(status="ERRO", progresso=0, msg_status="Falha na conexão ADB com BlueStacks")
         return
 
     abrir_app_android()
@@ -805,6 +830,7 @@ def main():
             rag_sorteios._recalcular_e_salvar()
     except Exception as e:
         logging.error(f"Falha ao iniciar motor RAG local: {e}")
+        atualizar_estado_robo(status="ERRO", progresso=0, msg_status=f"Falha ao iniciar RAG: {e}")
         return
 
     robo = AutomacaoADB(rag_sorteios)
