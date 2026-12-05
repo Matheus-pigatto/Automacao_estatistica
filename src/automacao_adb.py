@@ -675,8 +675,12 @@ class AutomacaoADB:
                     res_aba = self._garantir_aba_dezenas_e_filtro(tree, nums_raw)
                     if res_aba == "FALHA_ABA":
                         falhas_seguidas += 1
-                        if falhas_seguidas > 5:
-                            logging.error("❌ Não foi possível abrir a aba 'Dezenas do titulo' após múltiplas tentativas.")
+                        if falhas_seguidas > 3:
+                            logging.error("❌ Aba 'Dezenas do titulo' não respondeu (tela possivelmente travada/expirada). Fechando cartela para reabrir...")
+                            from adb_manipulation import _run_adb
+                            if not clicar_por_texto("\ue313", timeout=2, contem=False, delay_pos=1.5):
+                                _run_adb(["shell", "input", "keyevent", "4"])
+                                sleep(1.5)
                             return "VOLTOU_TELA_ANTERIOR"
                         sleep(1.5)
                         continue
