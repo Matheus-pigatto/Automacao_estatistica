@@ -169,7 +169,8 @@ class ADBController:
         for _ in range(tentativas):
             try:
                 res = self._run_adb(["shell", "uiautomator", "dump", "/sdcard/ui.xml"])
-                if res.returncode == 0:
+                saida = (res.stdout or "") + (res.stderr or "")
+                if res.returncode == 0 and "error:" not in saida.lower() and "dumped" in saida.lower():
                     self._run_adb(["pull", "/sdcard/ui.xml", caminho_xml], check=True)
                     return ET.parse(caminho_xml)
             except Exception as e:

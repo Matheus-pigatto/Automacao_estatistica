@@ -535,27 +535,69 @@ class AutomacaoADB:
             return eds
 
         edit_texts = _listar_edits(tree)
+        y2_aba_ref = None
+        ax_aba_ref = None
+        y1_aba_ref = None
+        if tree is not None:
+            no_aba_atual = encontrar_no_xml(tree, "Dezenas do titulo", contem=True)
+            if no_aba_atual is not None:
+                _, y1_aba_ref, _, y2_aba_ref, ax_aba_ref, _ = parse_bounds(no_aba_atual.attrib["bounds"])
+
         if len(edit_texts) < 4 or not existe_texto_na_tela(["Escolha até 4 dezenas", "Dezenas ("], tree=tree, contem=True):
             for tent_aba in range(3):
                 logging.info(f"🔢 Alternando para a aba 'Dezenas do titulo' (tentativa {tent_aba + 1}/3)...")
-                # Dispensa eventual overlay ('mãozinha') antes de clicar na aba
-                tap_adb(720, 1600, random_offset=5)
-                sleep(0.8)
                 tree_tab = dump_ui_xml(tentativas=2)
                 no_aba = encontrar_no_xml(tree_tab, "Dezenas do titulo", contem=True) if tree_tab is not None else None
                 if no_aba is not None:
-                    _, y1_aba, _, _, ax, ay = parse_bounds(no_aba.attrib["bounds"])
-                    # Na 2ª/3ª tentativa, clica no ícone superior (y1 + 32) onde o toque responde melhor
-                    alvo_y = (y1_aba + 32) if tent_aba >= 1 else ay
-                    tap_adb(ax, alvo_y, random_offset=0)
-                    sleep(2.0)
+                    _, y1_aba_ref, _, y2_aba_ref, ax_aba_ref, ay = parse_bounds(no_aba.attrib["bounds"])
+                    alvo_y = (y1_aba_ref + 32) if tent_aba == 0 else ay
+                    tap_adb(ax_aba_ref, alvo_y, random_offset=0)
+                    sleep(1.8)
                 else:
-                    logging.warning("⚠️ Aba 'Dezenas do titulo' não encontrada no XML.")
+                    # Dispensa eventual overlay ('mãozinha') no centro do card se o XML ainda não trouxe a aba
+                    tap_adb(720, 950, random_offset=5)
+                    sleep(0.8)
                     continue
-                tree = dump_ui_xml(tentativas=3)
+                tree = dump_ui_xml(tentativas=2)
                 edit_texts = _listar_edits(tree)
                 if len(edit_texts) >= 4:
                     break
+
+        # Fallback visual quando 'uiautomator dump' retorna 'could not get idle state' na aba Dezenas do titulo
+        if len(edit_texts) < 4 and y2_aba_ref is not None and ax_aba_ref is not None and y1_aba_ref is not None:
+            try:
+                from PIL import Image
+                from adb_manipulation import _run_adb, capturar_cartela_android, escrever_texto_adb
+
+                ss_path = capturar_cartela_android()
+                if ss_path:
+                    img = Image.open(ss_path).convert("RGB")
+                    sx = min(max(ax_aba_ref, 0), img.width - 1)
+                    sy = min(max(y1_aba_ref + 20, 0), img.height - 1)
+                    r, _, b = img.getpixel((sx, sy))
+                    if r < 60 and b > 140:
+                        alvo = [str(d).strip().zfill(2) for d in dezenas_4]
+                        if getattr(self, "_ultimo_filtro_4_visual", None) == alvo:
+                            return False
+                        cy_campos = y2_aba_ref + 159
+                        xs_campos = [588, 654, 720, 786]
+                        logging.info(f"✏️ Aba 'Dezenas do titulo' ativa visualmente (XML idle falhou). Preenchendo {alvo} em y={cy_campos}...")
+                        for cx_campo, dez in zip(xs_campos, alvo):
+                            tap_adb(cx_campo, cy_campos, random_offset=0)
+                            sleep(0.25)
+                            _run_adb(["shell", "input", "keyevent", "123"])
+                            for _ in range(3):
+                                _run_adb(["shell", "input", "keyevent", "67"])
+                            escrever_texto_adb(dez)
+                            sleep(0.25)
+                        _run_adb(["shell", "input", "keyevent", "111"])
+                        sleep(0.6)
+                        tap_adb(873, y2_aba_ref + 192, random_offset=0)
+                        self._ultimo_filtro_4_visual = alvo
+                        sleep(2.5)
+                        return True
+            except Exception as e:
+                logging.debug(f"Aviso no fallback visual de Dezenas do titulo: {e}")
 
         if len(edit_texts) < 4:
             logging.warning(f"⚠️ Esperados 4 campos EditText para filtro, encontrados {len(edit_texts)}.")
