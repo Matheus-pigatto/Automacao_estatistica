@@ -38,6 +38,9 @@ class DatabaseManager:
                     tipo TEXT DEFAULT 'valecap',
                     quantidade INTEGER DEFAULT 1,
                     media_corte REAL DEFAULT 57.80,
+                    modo_busca TEXT DEFAULT 'padrao',
+                    criterio_4_numeros TEXT DEFAULT 'ranking_rag',
+                    numeros_filtro TEXT DEFAULT '',
                     status TEXT DEFAULT 'AGUARDANDO',
                     progresso INTEGER DEFAULT 0,
                     msg_status TEXT DEFAULT 'Aguardando início...',
@@ -90,6 +93,15 @@ class DatabaseManager:
                 (datetime.now().isoformat(),),
             )
 
+            colunas_estado = {r[1] for r in conn.execute("PRAGMA table_info(estado_robo)").fetchall()}
+            for col, ddl in [
+                ("modo_busca", "TEXT DEFAULT 'padrao'"),
+                ("criterio_4_numeros", "TEXT DEFAULT 'ranking_rag'"),
+                ("numeros_filtro", "TEXT DEFAULT ''"),
+            ]:
+                if col not in colunas_estado:
+                    conn.execute(f"ALTER TABLE estado_robo ADD COLUMN {col} {ddl}")
+
             qtd_existente: int = conn.execute("SELECT COUNT(*) FROM decisoes").fetchone()[0]
             if self.migrar_csvs and qtd_existente == 0:
                 self._migrar_csvs_legados(conn)
@@ -130,7 +142,18 @@ class DatabaseManager:
 
     def atualizar_estado_robo(self, **campos: Any) -> None:
         self.init_db()
-        permitidos = {"tipo", "quantidade", "media_corte", "status", "progresso", "msg_status", "timestamp"}
+        permitidos = {
+            "tipo",
+            "quantidade",
+            "media_corte",
+            "modo_busca",
+            "criterio_4_numeros",
+            "numeros_filtro",
+            "status",
+            "progresso",
+            "msg_status",
+            "timestamp",
+        }
         dados = {k: v for k, v in campos.items() if k in permitidos}
         if not dados:
             return

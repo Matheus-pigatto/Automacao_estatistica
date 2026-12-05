@@ -1,14 +1,16 @@
 import os
+import pickle
 import subprocess
 import sys
 from datetime import datetime
 from typing import Callable
 
 import matplotlib.pyplot as plt
+import numpy as np
 import streamlit as st
 
 from automacao_adb import limparFotos
-from config import DB_DIR, PROJECT_ROOT, SRC_DIR
+from config import DB_DIR, PROJECT_ROOT, RAG_DIR, SRC_DIR
 from database import DatabaseManager
 
 
@@ -30,6 +32,47 @@ class AbaRobo:
             return "".join(linhas[-qtd:]) or "Log vazio."
         except Exception as e:
             return f"Erro ao ler log: {e}"
+
+    def _calcular_top4_por_criterio(self) -> dict[str, list[int]]:
+        """Calcula dinamicamente os 3 quartetos a partir da base RAG (ranking completo, frequência pura, tendência)."""
+        padrao = {
+            "ranking_rag": [55, 30, 20, 50],
+            "frequencia_pura": [32, 4, 2, 19],
+            "tendencia_recente": [19, 12, 21, 59],
+        }
+        pkl_path = os.path.join(RAG_DIR, "jogos.pkl")
+        if not os.path.exists(pkl_path):
+            return padrao
+        try:
+            with open(pkl_path, "rb") as f:
+                mem = pickle.load(f)
+            av = mem.get("metricas_avancadas", {})
+            freq_raw = av.get("frequencia_completa", {})
+            tend_raw = av.get("tendencias", {})
+            atrasos_raw = av.get("atrasos", {})
+            if not freq_raw:
+                return padrao
+
+            freqs = np.array([float(freq_raw.get(n, freq_raw.get(str(n), 0))) for n in range(1, 61)], dtype=np.float64)
+            media_freq = float(np.mean(freqs)) if np.sum(freqs) > 0 else 1.0
+            fator_freq = (freqs / media_freq) if np.sum(freqs) > 0 else np.ones(60, dtype=np.float64)
+
+            tends = np.array([float(tend_raw.get(n, tend_raw.get(str(n), 0.0))) for n in range(1, 61)], dtype=np.float64)
+            atrasos = np.array([float(atrasos_raw.get(n, atrasos_raw.get(str(n), 0.0))) for n in range(1, 61)], dtype=np.float64)
+            media_atraso = max(float(np.mean(atrasos)), 1.0)
+            fator_atraso = np.clip((atrasos - media_atraso) / media_atraso, -0.5, 1.0)
+
+            pesos = np.clip(fator_freq + 0.25 * tends + 0.15 * fator_atraso, 0.25, None)
+            top_rag = sorted(range(1, 61), key=lambda n: float(pesos[n - 1]), reverse=True)[:4]
+            top_freq = sorted(range(1, 61), key=lambda n: float(freqs[n - 1]), reverse=True)[:4]
+            top_tend = sorted(range(1, 61), key=lambda n: float(tends[n - 1]), reverse=True)[:4]
+            return {
+                "ranking_rag": top_rag,
+                "frequencia_pura": top_freq,
+                "tendencia_recente": top_tend,
+            }
+        except Exception:
+            return padrao
 
     def render(self) -> None:
         estado = self.db.obter_estado_robo()
@@ -58,6 +101,35 @@ class AbaRobo:
                     help="57.77 = Top 1% | 57.80 = Top ~2% | 57.89 = Top 5% (1 em 20) | 57.95 = Top 10% | 58.10 = Mediana",
                 )
 
+                opcoes_modo = ["Padrão (Título Digital)", "Filtro de 4 Números (Dezenas do título)"]
+                idx_modo = 1 if estado.get("modo_busca") == "filtro_4" else 0
+                modo_sel = st.radio("Modo de Busca:", options=opcoes_modo, index=idx_modo, horizontal=True)
+                modo_busca = "filtro_4" if "Filtro" in modo_sel else "padrao"
+
+                top4_map = self._calcular_top4_por_criterio()
+                criterio_chaves = ["ranking_rag", "frequencia_pura", "tendencia_recente"]
+                criterio_labels = {
+                    "ranking_rag": f"Ranking Completo (RAG combinado): {', '.join(f'{n:02d}' for n in top4_map['ranking_rag'])}",
+                    "frequencia_pura": f"Frequência Histórica Pura: {', '.join(f'{n:02d}' for n in top4_map['frequencia_pura'])}",
+                    "tendencia_recente": f"Tendência Recente: {', '.join(f'{n:02d}' for n in top4_map['tendencia_recente'])}",
+                }
+                crit_salvo = estado.get("criterio_4_numeros", "ranking_rag")
+                idx_crit = criterio_chaves.index(crit_salvo) if crit_salvo in criterio_chaves else 0
+
+                if modo_busca == "filtro_4":
+                    crit_sel_chave = st.radio(
+                        "Critério dos 4 números (calculados da base RAG):",
+                        options=criterio_chaves,
+                        format_func=lambda k: criterio_labels[k],
+                        index=idx_crit,
+                    )
+                    nums_selecionados = top4_map[crit_sel_chave]
+                    numeros_filtro_str = ",".join(f"{n:02d}" for n in nums_selecionados)
+                    st.caption(f"🎯 O robô preencherá **{numeros_filtro_str}** na aba *Dezenas do titulo* e avaliará **1ª Chance** e **2ª Chance**.")
+                else:
+                    crit_sel_chave = crit_salvo
+                    numeros_filtro_str = ""
+
         with col_ctrl:
             with st.container(border=True):
                 st.subheader("⚡ Controle")
@@ -79,6 +151,9 @@ class AbaRobo:
                             tipo=tipo_jogo,
                             quantidade=int(qtd),
                             media_corte=float(media_corte),
+                            modo_busca=modo_busca,
+                            criterio_4_numeros=crit_sel_chave,
+                            numeros_filtro=numeros_filtro_str,
                             status="PROCESSANDO",
                             progresso=0,
                             msg_status="Iniciando robô ADB...",

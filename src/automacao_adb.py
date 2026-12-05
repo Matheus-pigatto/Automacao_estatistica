@@ -515,6 +515,67 @@ class AutomacaoADB:
         )
         return "REINICIAR_FLUXO"
 
+    def _garantir_aba_dezenas_e_filtro(self, tree, dezenas_4: list[str]) -> bool:
+        """
+        Abre a aba 'Dezenas do titulo', preenche os 4 campos EditText com dezenas_4
+        e aciona a busca (↻) se os campos ainda não estiverem preenchidos.
+        Retorna True se preencheu e atualizou a tela.
+        """
+        if not dezenas_4 or len(dezenas_4) != 4:
+            return False
+
+        if not existe_texto_na_tela(["Escolha até 4 dezenas", "Dezenas ("], tree=tree, contem=True):
+            logging.info("🔢 Alternando para a aba 'Dezenas do titulo'...")
+            if not clicar_por_texto("Dezenas do titulo", timeout=5, contem=True, delay_pos=1.5):
+                logging.warning("⚠️ Aba 'Dezenas do titulo' não encontrada no XML.")
+                return False
+            tree = dump_ui_xml()
+            if tree is None:
+                return False
+
+        edit_texts = [
+            el for el in tree.iter("node")
+            if "EditText" in el.attrib.get("class", "") and el.attrib.get("bounds")
+        ]
+        edit_texts.sort(key=lambda el: parse_bounds(el.attrib["bounds"])[0])
+        if len(edit_texts) < 4:
+            logging.warning(f"⚠️ Esperados 4 campos EditText para filtro, encontrados {len(edit_texts)}.")
+            return False
+
+        atuais = [el.attrib.get("text", "").strip().zfill(2) for el in edit_texts[:4]]
+        alvo = [str(d).strip().zfill(2) for d in dezenas_4]
+        if atuais == alvo:
+            return False
+
+        logging.info(f"✏️ Preenchendo filtro de 4 dezenas: {alvo} (atual={atuais})...")
+        no_limpar = encontrar_no_xml(tree, "\ue5cd", contem=False)
+        if no_limpar is not None:
+            _, _, _, _, lx, ly = parse_bounds(no_limpar.attrib["bounds"])
+            tap_adb(lx, ly, random_offset=0)
+            sleep(0.6)
+            tree_pos = dump_ui_xml()
+            if tree_pos is not None:
+                edit_texts = [
+                    el for el in tree_pos.iter("node")
+                    if "EditText" in el.attrib.get("class", "") and el.attrib.get("bounds")
+                ]
+                edit_texts.sort(key=lambda el: parse_bounds(el.attrib["bounds"])[0])
+
+        from adb_manipulation import _run_adb, escrever_texto_adb
+        for el, dez in zip(edit_texts[:4], alvo):
+            _, _, _, _, ex, ey = parse_bounds(el.attrib["bounds"])
+            tap_adb(ex, ey, random_offset=0)
+            sleep(0.25)
+            _run_adb(["shell", "input", "keyevent", "123"])
+            for _ in range(3):
+                _run_adb(["shell", "input", "keyevent", "67"])
+            escrever_texto_adb(dez)
+            sleep(0.25)
+
+        clicar_atualizar_cartela(tree, duplo_clique=False)
+        sleep(2.0)
+        return True
+
     def processar_ciclo_ia(self, titulo_idx: int = 1, qtd_total: int = 1) -> bool:
         """Lê cartelas via XML, avalia com Monte Carlo RAG e troca até aprovar ou o usuário encerrar."""
         tentativas = 0
@@ -569,6 +630,12 @@ class AutomacaoADB:
                 cartelas_ate_aviso = 0
                 repeticoes_seguidas = 0
                 continue
+
+            # Se estiver no modo 'filtro_4', garante aba 'Dezenas do titulo' e os 4 números preenchidos
+            if cfg_atual.get("modo_busca") == "filtro_4":
+                nums_raw = [p.strip() for p in str(cfg_atual.get("numeros_filtro", "")).split(",") if p.strip()]
+                if len(nums_raw) == 4 and self._garantir_aba_dezenas_e_filtro(tree, nums_raw):
+                    continue
 
             dados_cartela = extrair_cartela_xml(tree)
 
@@ -659,13 +726,37 @@ class AutomacaoADB:
             cartelas_ate_aviso += 1
             ultimo_titulo = dados_cartela["titulo"]
 
+            # Avalia também a 2ª Chance quando a tela possui as abas '1ª Chance' e '2ª Chance'
+            dados_para_decisao = dados_cartela
+            if self.rag_sorteios and existe_texto_na_tela("2ª Chance", tree=tree, contem=True):
+                res_1 = self.rag_sorteios.avaliar_cartela_monte_carlo(dados_cartela["dezenas"], num_simulacoes=2500)
+                logging.info(
+                    f"🎴 1ª Chance ({ultimo_titulo}): Média={res_1['media']:.2f} | "
+                    f"Score={res_1['weighted_score']:.2f} | Dezenas={dados_cartela['dezenas']}"
+                )
+                if clicar_por_texto("2ª Chance", timeout=3, contem=True, delay_pos=1.2):
+                    tree_2 = dump_ui_xml()
+                    dados_2 = extrair_cartela_xml(tree_2) if tree_2 is not None else {}
+                    if dados_2.get("status") == "sucesso":
+                        res_2 = self.rag_sorteios.avaliar_cartela_monte_carlo(dados_2["dezenas"], num_simulacoes=2500)
+                        logging.info(
+                            f"🎴 2ª Chance ({dados_2['titulo']}): Média={res_2['media']:.2f} | "
+                            f"Score={res_2['weighted_score']:.2f} | Dezenas={dados_2['dezenas']}"
+                        )
+                        if res_2["media"] < res_1["media"]:
+                            dados_para_decisao = {**dados_2, "titulo": f"{dados_2['titulo']} (2ª Chance)"}
+                        else:
+                            dados_para_decisao = {**dados_cartela, "titulo": f"{ultimo_titulo} (1ª Chance)"}
+                    clicar_por_texto("1ª Chance", timeout=3, contem=True, delay_pos=0.8)
+            else:
+                logging.info(f"🎴 Cartela #{cartelas_ate_aviso} XML: Título={ultimo_titulo} | Dezenas={dados_cartela['dezenas']}")
+
             self.reportar_estado(
                 85,
-                f"Analisando cartela #{cartelas_ate_aviso} ({ultimo_titulo}) - Título {titulo_idx}/{qtd_total}...",
+                f"Analisando cartela #{cartelas_ate_aviso} ({dados_para_decisao['titulo']}) - Título {titulo_idx}/{qtd_total}...",
             )
-            logging.info(f"🎴 Cartela #{cartelas_ate_aviso} XML: Título={ultimo_titulo} | Dezenas={dados_cartela['dezenas']}")
 
-            decisao = self.gerir_decisao_cartela(dados_cartela)
+            decisao = self.gerir_decisao_cartela(dados_para_decisao)
 
             if decisao == "COMPRAR":
                 logging.info("🔥 CARTELA APROVADA! Dispensando mãozinha e confirmando título via XML...")
