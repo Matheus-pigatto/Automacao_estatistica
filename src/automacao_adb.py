@@ -744,27 +744,39 @@ class AutomacaoADB:
             ultimo_titulo = dados_cartela["titulo"]
             ultimas_dezenas = dados_cartela["dezenas"]
 
-            # Avalia também a 2ª Chance quando a tela possui as abas '1ª Chance' e '2ª Chance'
+            # Avalia 1ª Chance e 2ª Chance (quando presentes) usando self.rag.simular_monte_carlo
             dados_para_decisao = dados_cartela
-            if self.rag_sorteios and existe_texto_na_tela("2ª Chance", tree=tree, contem=True):
-                res_1 = self.rag_sorteios.avaliar_cartela_monte_carlo(dados_cartela["dezenas"], num_simulacoes=2500)
+            if self.rag is not None and existe_texto_na_tela("2ª Chance", tree=tree, contem=True):
+                stats_1 = self.rag.simular_monte_carlo(dezenas_cartela=dados_cartela["dezenas"])
+                media_1 = float(stats_1.get("media", 60.0))
+                score_1 = float(stats_1.get("weighted_score", 0.0))
                 logging.info(
-                    f"🎴 1ª Chance ({ultimo_titulo}): Média={res_1['media']:.2f} | "
-                    f"Score={res_1['weighted_score']:.2f} | Dezenas={dados_cartela['dezenas']}"
+                    f"🎴 Cartela #{cartelas_ate_aviso} (1ª Chance | {ultimo_titulo}): "
+                    f"Média RAG={media_1:.2f} | Score={score_1:.1f} | Dezenas={dados_cartela['dezenas']}"
                 )
+
+                dados_para_decisao = {**dados_cartela, "titulo": f"{ultimo_titulo} (1ª Chance)"}
                 if clicar_por_texto("2ª Chance", timeout=3, contem=True, delay_pos=1.2):
                     tree_2 = dump_ui_xml()
                     dados_2 = extrair_cartela_xml(tree_2) if tree_2 is not None else {}
                     if dados_2.get("status") == "sucesso":
-                        res_2 = self.rag_sorteios.avaliar_cartela_monte_carlo(dados_2["dezenas"], num_simulacoes=2500)
+                        stats_2 = self.rag.simular_monte_carlo(dezenas_cartela=dados_2["dezenas"])
+                        media_2 = float(stats_2.get("media", 60.0))
+                        score_2 = float(stats_2.get("weighted_score", 0.0))
                         logging.info(
-                            f"🎴 2ª Chance ({dados_2['titulo']}): Média={res_2['media']:.2f} | "
-                            f"Score={res_2['weighted_score']:.2f} | Dezenas={dados_2['dezenas']}"
+                            f"🎴 Cartela #{cartelas_ate_aviso} (2ª Chance | {dados_2['titulo']}): "
+                            f"Média RAG={media_2:.2f} | Score={score_2:.1f} | Dezenas={dados_2['dezenas']}"
                         )
-                        if res_2["media"] < res_1["media"]:
+                        cfg_dash = self.carregar_config_dashboard() or {}
+                        media_corte = float(cfg_dash.get("media_corte", self.config_ia.get("media_corte", 57.80)))
+                        logging.info(
+                            f"⚖️ Comparação 1ª ({media_1:.2f}) vs 2ª ({media_2:.2f}) | Corte ≤ {media_corte:.2f}"
+                        )
+                        if media_2 < media_1:
+                            salvar_log_decisao(f"{ultimo_titulo} (1ª Chance)", dados_cartela["dezenas"], stats_1, "Rejeitado_IA")
                             dados_para_decisao = {**dados_2, "titulo": f"{dados_2['titulo']} (2ª Chance)"}
                         else:
-                            dados_para_decisao = {**dados_cartela, "titulo": f"{ultimo_titulo} (1ª Chance)"}
+                            salvar_log_decisao(f"{dados_2['titulo']} (2ª Chance)", dados_2["dezenas"], stats_2, "Rejeitado_IA")
                     clicar_por_texto("1ª Chance", timeout=3, contem=True, delay_pos=0.8)
             else:
                 logging.info(f"🎴 Cartela #{cartelas_ate_aviso} XML: Título={ultimo_titulo} | Dezenas={dados_cartela['dezenas']}")
