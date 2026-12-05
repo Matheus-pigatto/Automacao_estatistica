@@ -744,9 +744,14 @@ class AutomacaoADB:
             ultimo_titulo = dados_cartela["titulo"]
             ultimas_dezenas = dados_cartela["dezenas"]
 
-            # Avalia 1ª Chance e 2ª Chance (quando presentes) usando self.rag.simular_monte_carlo
+            # Avalia 1ª Chance; se já bater o corte, aprova direto sem precisar checar a 2ª Chance.
+            # Caso contrário, avalia a 2ª Chance e se qualquer uma das duas bater o corte, envia para aprovação.
             dados_para_decisao = dados_cartela
+            stats_para_decisao = None
             if self.rag is not None and existe_texto_na_tela("2ª Chance", tree=tree, contem=True):
+                cfg_dash = self.carregar_config_dashboard() or {}
+                media_corte = float(cfg_dash.get("media_corte", self.config_ia.get("media_corte", 57.80)))
+
                 stats_1 = self.rag.simular_monte_carlo(dezenas_cartela=dados_cartela["dezenas"])
                 media_1 = float(stats_1.get("media", 60.0))
                 score_1 = float(stats_1.get("weighted_score", 0.0))
@@ -755,29 +760,33 @@ class AutomacaoADB:
                     f"Média RAG={media_1:.2f} | Score={score_1:.1f} | Dezenas={dados_cartela['dezenas']}"
                 )
 
-                dados_para_decisao = {**dados_cartela, "titulo": f"{ultimo_titulo} (1ª Chance)"}
-                if clicar_por_texto("2ª Chance", timeout=3, contem=True, delay_pos=1.2):
-                    tree_2 = dump_ui_xml()
-                    dados_2 = extrair_cartela_xml(tree_2) if tree_2 is not None else {}
-                    if dados_2.get("status") == "sucesso":
-                        stats_2 = self.rag.simular_monte_carlo(dezenas_cartela=dados_2["dezenas"])
-                        media_2 = float(stats_2.get("media", 60.0))
-                        score_2 = float(stats_2.get("weighted_score", 0.0))
-                        logging.info(
-                            f"🎴 Cartela #{cartelas_ate_aviso} (2ª Chance | {dados_2['titulo']}): "
-                            f"Média RAG={media_2:.2f} | Score={score_2:.1f} | Dezenas={dados_2['dezenas']}"
-                        )
-                        cfg_dash = self.carregar_config_dashboard() or {}
-                        media_corte = float(cfg_dash.get("media_corte", self.config_ia.get("media_corte", 57.80)))
-                        logging.info(
-                            f"⚖️ Comparação 1ª ({media_1:.2f}) vs 2ª ({media_2:.2f}) | Corte ≤ {media_corte:.2f}"
-                        )
-                        if media_2 < media_1:
-                            salvar_log_decisao(f"{ultimo_titulo} (1ª Chance)", dados_cartela["dezenas"], stats_1, "Rejeitado_IA")
-                            dados_para_decisao = {**dados_2, "titulo": f"{dados_2['titulo']} (2ª Chance)"}
-                        else:
-                            salvar_log_decisao(f"{dados_2['titulo']} (2ª Chance)", dados_2["dezenas"], stats_2, "Rejeitado_IA")
-                    clicar_por_texto("1ª Chance", timeout=3, contem=True, delay_pos=0.8)
+                if media_1 <= media_corte:
+                    dados_para_decisao = {**dados_cartela, "titulo": f"{ultimo_titulo} (1ª Chance)"}
+                    stats_para_decisao = stats_1
+                else:
+                    dados_para_decisao = {**dados_cartela, "titulo": f"{ultimo_titulo} (1ª Chance)"}
+                    stats_para_decisao = stats_1
+                    if clicar_por_texto("2ª Chance", timeout=3, contem=True, delay_pos=1.2):
+                        tree_2 = dump_ui_xml()
+                        dados_2 = extrair_cartela_xml(tree_2) if tree_2 is not None else {}
+                        if dados_2.get("status") == "sucesso":
+                            stats_2 = self.rag.simular_monte_carlo(dezenas_cartela=dados_2["dezenas"])
+                            media_2 = float(stats_2.get("media", 60.0))
+                            score_2 = float(stats_2.get("weighted_score", 0.0))
+                            logging.info(
+                                f"🎴 Cartela #{cartelas_ate_aviso} (2ª Chance | {dados_2['titulo']}): "
+                                f"Média RAG={media_2:.2f} | Score={score_2:.1f} | Dezenas={dados_2['dezenas']}"
+                            )
+                            logging.info(
+                                f"⚖️ Melhor entre 1ª ({media_1:.2f}) e 2ª ({media_2:.2f}) | Corte ≤ {media_corte:.2f}"
+                            )
+                            if media_2 <= media_corte or media_2 < media_1:
+                                salvar_log_decisao(f"{ultimo_titulo} (1ª Chance)", dados_cartela["dezenas"], stats_1, "Rejeitado_IA")
+                                dados_para_decisao = {**dados_2, "titulo": f"{dados_2['titulo']} (2ª Chance)"}
+                                stats_para_decisao = stats_2
+                            else:
+                                salvar_log_decisao(f"{dados_2['titulo']} (2ª Chance)", dados_2["dezenas"], stats_2, "Rejeitado_IA")
+                        clicar_por_texto("1ª Chance", timeout=3, contem=True, delay_pos=0.8)
             else:
                 logging.info(f"🎴 Cartela #{cartelas_ate_aviso} XML: Título={ultimo_titulo} | Dezenas={dados_cartela['dezenas']}")
 
@@ -786,7 +795,7 @@ class AutomacaoADB:
                 f"Analisando cartela #{cartelas_ate_aviso} ({dados_para_decisao['titulo']}) - Título {titulo_idx}/{qtd_total}...",
             )
 
-            decisao = self.gerir_decisao_cartela(dados_para_decisao)
+            decisao = self.gerir_decisao_cartela(dados_para_decisao, stats_precalculado=stats_para_decisao)
 
             if decisao == "COMPRAR":
                 logging.info("🔥 CARTELA APROVADA! Dispensando mãozinha e confirmando título via XML...")
@@ -818,7 +827,7 @@ class AutomacaoADB:
             tentativas += 1
             sleep(1.5)
 
-    def gerir_decisao_cartela(self, dados_cartela: dict) -> str:
+    def gerir_decisao_cartela(self, dados_cartela: dict, stats_precalculado: dict | None = None) -> str:
         """Executa Monte Carlo ponderado pelo RAG, filtra cartelas frias e consulta o usuário (Streamlit + Telegram)."""
         titulo = dados_cartela.get("titulo", "desconhecido")
         dezenas = dados_cartela.get("dezenas", [])
@@ -827,7 +836,7 @@ class AutomacaoADB:
             if len(dezenas) != 20:
                 return "PROXIMA"
 
-            stats = self.rag.simular_monte_carlo(dezenas_cartela=dezenas)
+            stats = stats_precalculado if stats_precalculado is not None else self.rag.simular_monte_carlo(dezenas_cartela=dezenas)
             media = stats.get("media", 60.0)
             cfg_dash = self.carregar_config_dashboard() or {}
             media_corte = float(cfg_dash.get("media_corte", self.config_ia.get("media_corte", 57.80)))
