@@ -451,8 +451,8 @@ class AutomacaoADB:
                 return False
 
             aprovado = self.processar_ciclo_ia(titulo_idx=i, qtd_total=qtd_total)
-            if aprovado == "REINICIAR_FLUXO":
-                return "REINICIAR_FLUXO"
+            if aprovado in ("REINICIAR_FLUXO", "VOLTOU_TELA_ANTERIOR"):
+                return aprovado
             if not aprovado:
                 logging.warning(f"⚠️ Título {i} não foi confirmado.")
                 return False
@@ -539,10 +539,25 @@ class AutomacaoADB:
             for i in range(1, n_lbl):
                 x, y, w, h, area = stats[i]
                 if w_min <= w <= w_max and h_min <= h <= h_max and area > w * h * 0.4:
-                    cy_campos = int(y + h * 0.68)
-                    campos = [(int(x + w * (0.14 + 0.24 * j)), cy_campos) for j in range(4)]
-                    lupa = (int(x + w + w * 0.13), int(y + h * 0.75))
-                    return campos, lupa
+                    y_off = int(h * 0.35)
+                    roi = arr[y + y_off : y + h, x : x + w]
+                    white = ((roi[:, :, 0] > 200) & (roi[:, :, 1] > 200) & (roi[:, :, 2] > 200)).astype(np.uint8)
+                    nw, _, wstats, wcentroids = cv2.connectedComponentsWithStats(white)
+                    c_min, c_max = max(28, int(h * 0.28)), int(h * 0.75)
+                    circs = []
+                    for j in range(1, nw):
+                        cw, ch = wstats[j][2], wstats[j][3]
+                        if c_min <= cw <= c_max and c_min <= ch <= c_max:
+                            circs.append((int(x + wcentroids[j][0]), int(y + y_off + wcentroids[j][1])))
+                    if len(circs) >= 3:
+                        circs.sort(key=lambda pt: pt[0])
+                        if len(circs) == 4:
+                            campos = circs
+                        else:
+                            cy_campos = int(y + h * 0.68)
+                            campos = [(int(x + w * (0.14 + 0.24 * j)), cy_campos) for j in range(4)]
+                        lupa = (int(x + w + w * 0.13), int(y + h * 0.75))
+                        return campos, lupa
         except Exception as e:
             logging.debug(f"Aviso na detecção visual da caixa Dezenas: {e}")
         return None
@@ -560,8 +575,8 @@ class AutomacaoADB:
             escrever_texto_adb(dez)
             sleep(0.25)
 
-        _run_adb(["shell", "input", "keyevent", "111"])
-        sleep(0.6)
+        # Clica diretamente na lupa (fica no topo, acima do teclado) sem enviar ESC para não fechar o modal
+        sleep(0.5)
         tap_adb(lupa_xy[0], lupa_xy[1], random_offset=0)
         sleep(2.5)
 
@@ -587,8 +602,12 @@ class AutomacaoADB:
 
         edit_texts = _listar_edits(tree)
         if len(edit_texts) < 4 or not existe_texto_na_tela(["Escolha até 4 dezenas", "Dezenas ("], tree=tree, contem=True):
-            # Antes de tentar clicar na aba, checa se a caixa azul 'Dezenas' já está visível na tela
-            if getattr(self, "_ultimo_filtro_4_visual", None) != alvo:
+            # Só usa detecção visual direta antes de clicar na aba se o XML falhou (tree is None)
+            # ou já indicar que estamos em 'Dezenas do titulo' (nunca quando XML mostra 'Titulo digital')
+            esta_em_titulo_digital = tree is not None and existe_texto_na_tela(
+                ["Escolha seu título", "Número do titulo"], tree=tree, contem=True
+            )
+            if not esta_em_titulo_digital and getattr(self, "_ultimo_filtro_4_visual", None) != alvo:
                 det_pre = self._detectar_caixa_dezenas_visual()
                 if det_pre is not None:
                     campos_xy, lupa_xy = det_pre
