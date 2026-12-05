@@ -515,14 +515,65 @@ class AutomacaoADB:
         )
         return "REINICIAR_FLUXO"
 
+    def _detectar_caixa_dezenas_visual(self) -> tuple[list[tuple[int, int]], tuple[int, int]] | None:
+        """
+        Localiza dinamicamente na imagem (independente de resolução ou modo janela)
+        o retângulo azul 'Dezenas' e calcula os 4 campos + botão da lupa.
+        """
+        try:
+            import cv2
+            import numpy as np
+            from PIL import Image
+            from adb_manipulation import capturar_cartela_android
+
+            ss_path = capturar_cartela_android()
+            if not ss_path:
+                return None
+            arr = np.array(Image.open(ss_path).convert("RGB"))
+            h_img, w_img, _ = arr.shape
+            blue = ((arr[:, :, 0] < 50) & (arr[:, :, 1] > 80) & (arr[:, :, 2] > 150)).astype(np.uint8)
+            n_lbl, _, stats, _ = cv2.connectedComponentsWithStats(blue)
+
+            w_min, w_max = max(160, int(w_img * 0.14)), int(w_img * 0.42)
+            h_min, h_max = max(55, int(h_img * 0.025)), int(h_img * 0.09)
+            for i in range(1, n_lbl):
+                x, y, w, h, area = stats[i]
+                if w_min <= w <= w_max and h_min <= h <= h_max and area > w * h * 0.4:
+                    cy_campos = int(y + h * 0.68)
+                    campos = [(int(x + w * (0.14 + 0.24 * j)), cy_campos) for j in range(4)]
+                    lupa = (int(x + w + w * 0.13), int(y + h * 0.75))
+                    return campos, lupa
+        except Exception as e:
+            logging.debug(f"Aviso na detecção visual da caixa Dezenas: {e}")
+        return None
+
+    def _preencher_4_campos_por_coords(self, coords: list[tuple[int, int]], lupa_xy: tuple[int, int], alvo: list[str]) -> None:
+        """Preenche os 4 campos de dezena por coordenadas dinâmicas, fecha o teclado e clica na lupa."""
+        from adb_manipulation import _run_adb, escrever_texto_adb
+
+        for (cx_campo, cy_campo), dez in zip(coords, alvo):
+            tap_adb(cx_campo, cy_campo, random_offset=0)
+            sleep(0.25)
+            _run_adb(["shell", "input", "keyevent", "123"])
+            for _ in range(3):
+                _run_adb(["shell", "input", "keyevent", "67"])
+            escrever_texto_adb(dez)
+            sleep(0.25)
+
+        _run_adb(["shell", "input", "keyevent", "111"])
+        sleep(0.6)
+        tap_adb(lupa_xy[0], lupa_xy[1], random_offset=0)
+        sleep(2.5)
+
     def _garantir_aba_dezenas_e_filtro(self, tree, dezenas_4: list[str]) -> str | bool:
         """
-        Abre a aba 'Dezenas do titulo' (dispensando eventual overlay da mãozinha antes),
-        preenche os 4 campos EditText com dezenas_4 e aciona a busca (lupa).
-        Retorna True se alterou/clicou na lupa, 'FALHA_ABA' se não abriu os 4 campos, ou False se já está pronto.
+        Abre a aba 'Dezenas do titulo' (dispensando eventual overlay antes),
+        preenche os 4 campos com dezenas_4 (via XML ou detecção visual dinâmica) e clica na lupa.
         """
         if not dezenas_4 or len(dezenas_4) != 4:
             return False
+
+        alvo = [str(d).strip().zfill(2) for d in dezenas_4]
 
         def _listar_edits(arvore):
             if arvore is None:
@@ -535,71 +586,47 @@ class AutomacaoADB:
             return eds
 
         edit_texts = _listar_edits(tree)
-        y2_aba_ref = None
-        ax_aba_ref = None
-        y1_aba_ref = None
-        if tree is not None:
-            no_aba_atual = encontrar_no_xml(tree, "Dezenas do titulo", contem=True)
-            if no_aba_atual is not None:
-                _, y1_aba_ref, _, y2_aba_ref, ax_aba_ref, _ = parse_bounds(no_aba_atual.attrib["bounds"])
-
         if len(edit_texts) < 4 or not existe_texto_na_tela(["Escolha até 4 dezenas", "Dezenas ("], tree=tree, contem=True):
+            # Antes de tentar clicar na aba, checa se a caixa azul 'Dezenas' já está visível na tela
+            if getattr(self, "_ultimo_filtro_4_visual", None) != alvo:
+                det_pre = self._detectar_caixa_dezenas_visual()
+                if det_pre is not None:
+                    campos_xy, lupa_xy = det_pre
+                    logging.info(f"✏️ Caixa 'Dezenas' detectada visualmente {campos_xy}. Preenchendo {alvo}...")
+                    self._preencher_4_campos_por_coords(campos_xy, lupa_xy, alvo)
+                    self._ultimo_filtro_4_visual = alvo
+                    return True
+
             for tent_aba in range(3):
                 logging.info(f"🔢 Alternando para a aba 'Dezenas do titulo' (tentativa {tent_aba + 1}/3)...")
                 tree_tab = dump_ui_xml(tentativas=2)
                 no_aba = encontrar_no_xml(tree_tab, "Dezenas do titulo", contem=True) if tree_tab is not None else None
                 if no_aba is not None:
-                    _, y1_aba_ref, _, y2_aba_ref, ax_aba_ref, ay = parse_bounds(no_aba.attrib["bounds"])
-                    alvo_y = (y1_aba_ref + 32) if tent_aba == 0 else ay
-                    tap_adb(ax_aba_ref, alvo_y, random_offset=0)
+                    _, y1_aba, _, _, ax_aba, ay_aba = parse_bounds(no_aba.attrib["bounds"])
+                    alvo_y = (y1_aba + 32) if tent_aba == 0 else ay_aba
+                    tap_adb(ax_aba, alvo_y, random_offset=0)
                     sleep(1.8)
                 else:
-                    # Dispensa eventual overlay ('mãozinha') no centro do card se o XML ainda não trouxe a aba
+                    # Dispensa eventual overlay ('mãozinha') no centro da tela
                     tap_adb(720, 950, random_offset=5)
                     sleep(0.8)
-                    continue
+
+                det = self._detectar_caixa_dezenas_visual()
+                if det is not None and getattr(self, "_ultimo_filtro_4_visual", None) != alvo:
+                    campos_xy, lupa_xy = det
+                    logging.info(f"✏️ Caixa 'Dezenas' detectada visualmente após abrir aba. Preenchendo {alvo}...")
+                    self._preencher_4_campos_por_coords(campos_xy, lupa_xy, alvo)
+                    self._ultimo_filtro_4_visual = alvo
+                    return True
+
                 tree = dump_ui_xml(tentativas=2)
                 edit_texts = _listar_edits(tree)
                 if len(edit_texts) >= 4:
                     break
 
-        # Fallback visual quando 'uiautomator dump' retorna 'could not get idle state' na aba Dezenas do titulo
-        if len(edit_texts) < 4 and y2_aba_ref is not None and ax_aba_ref is not None and y1_aba_ref is not None:
-            try:
-                from PIL import Image
-                from adb_manipulation import _run_adb, capturar_cartela_android, escrever_texto_adb
-
-                ss_path = capturar_cartela_android()
-                if ss_path:
-                    img = Image.open(ss_path).convert("RGB")
-                    sx = min(max(ax_aba_ref, 0), img.width - 1)
-                    sy = min(max(y1_aba_ref + 20, 0), img.height - 1)
-                    r, _, b = img.getpixel((sx, sy))
-                    if r < 60 and b > 140:
-                        alvo = [str(d).strip().zfill(2) for d in dezenas_4]
-                        if getattr(self, "_ultimo_filtro_4_visual", None) == alvo:
-                            return False
-                        cy_campos = y2_aba_ref + 159
-                        xs_campos = [588, 654, 720, 786]
-                        logging.info(f"✏️ Aba 'Dezenas do titulo' ativa visualmente (XML idle falhou). Preenchendo {alvo} em y={cy_campos}...")
-                        for cx_campo, dez in zip(xs_campos, alvo):
-                            tap_adb(cx_campo, cy_campos, random_offset=0)
-                            sleep(0.25)
-                            _run_adb(["shell", "input", "keyevent", "123"])
-                            for _ in range(3):
-                                _run_adb(["shell", "input", "keyevent", "67"])
-                            escrever_texto_adb(dez)
-                            sleep(0.25)
-                        _run_adb(["shell", "input", "keyevent", "111"])
-                        sleep(0.6)
-                        tap_adb(873, y2_aba_ref + 192, random_offset=0)
-                        self._ultimo_filtro_4_visual = alvo
-                        sleep(2.5)
-                        return True
-            except Exception as e:
-                logging.debug(f"Aviso no fallback visual de Dezenas do titulo: {e}")
-
         if len(edit_texts) < 4:
+            if getattr(self, "_ultimo_filtro_4_visual", None) == alvo:
+                return False
             logging.warning(f"⚠️ Esperados 4 campos EditText para filtro, encontrados {len(edit_texts)}.")
             return "FALHA_ABA"
 
@@ -673,6 +700,11 @@ class AutomacaoADB:
 
             tree = dump_ui_xml()
             if tree is None:
+                if cfg_atual.get("modo_busca") == "filtro_4":
+                    nums_raw = [p.strip() for p in str(cfg_atual.get("numeros_filtro", "")).split(",") if p.strip()]
+                    if len(nums_raw) == 4 and self._garantir_aba_dezenas_e_filtro(None, nums_raw) is True:
+                        falhas_seguidas = 0
+                        continue
                 falhas_seguidas += 1
                 if falhas_seguidas > 5:
                     logging.error("❌ Múltiplas falhas ao ler XML da tela.")
