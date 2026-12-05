@@ -709,7 +709,10 @@ class AutomacaoADB:
             falhas_seguidas = 0
 
             # Evita reavaliar/regravar a mesma cartela se o botão atualizar ainda estiver carregando ou overlay bloqueou
-            if ultimo_titulo is not None and dados_cartela["titulo"] == ultimo_titulo:
+            if ultimo_titulo is not None and (
+                (dados_cartela["titulo"] != "desconhecido" and dados_cartela["titulo"] == ultimo_titulo)
+                or (dados_cartela["titulo"] == "desconhecido" and dados_cartela["dezenas"] == locals().get("ultimas_dezenas"))
+            ):
                 repeticoes_seguidas += 1
                 logging.warning(
                     f"🔁 Cartela {ultimo_titulo} repetiu ({repeticoes_seguidas}x). "
@@ -739,6 +742,7 @@ class AutomacaoADB:
             repeticoes_seguidas = 0
             cartelas_ate_aviso += 1
             ultimo_titulo = dados_cartela["titulo"]
+            ultimas_dezenas = dados_cartela["dezenas"]
 
             # Avalia também a 2ª Chance quando a tela possui as abas '1ª Chance' e '2ª Chance'
             dados_para_decisao = dados_cartela

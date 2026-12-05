@@ -278,9 +278,11 @@ class ADBController:
             if y2 <= y1:
                 continue
 
-            if not titulo and re.fullmatch(r"\d{1,3}\.\d{3}", txt) and 300 <= cy <= 800:
-                titulo = txt
-                continue
+            if not titulo and 300 <= cy <= 800:
+                m_tit = re.search(r"(\d{1,3}\.\d{3})", txt)
+                if m_tit:
+                    titulo = m_tit.group(1)
+                    continue
 
             if re.fullmatch(r"\d{2}", txt) and 500 <= cy <= 1350:
                 val = int(txt)
