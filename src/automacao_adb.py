@@ -515,32 +515,43 @@ class AutomacaoADB:
         )
         return "REINICIAR_FLUXO"
 
-    def _garantir_aba_dezenas_e_filtro(self, tree, dezenas_4: list[str]) -> bool:
+    def _garantir_aba_dezenas_e_filtro(self, tree, dezenas_4: list[str]) -> str | bool:
         """
-        Abre a aba 'Dezenas do titulo', preenche os 4 campos EditText com dezenas_4
-        e aciona a busca (↻) se os campos ainda não estiverem preenchidos.
-        Retorna True se preencheu e atualizou a tela.
+        Abre a aba 'Dezenas do titulo' (dispensando eventual overlay da mãozinha antes),
+        preenche os 4 campos EditText com dezenas_4 e aciona a busca (lupa).
+        Retorna True se alterou/clicou na lupa, 'FALHA_ABA' se não abriu os 4 campos, ou False se já está pronto.
         """
         if not dezenas_4 or len(dezenas_4) != 4:
             return False
 
-        if not existe_texto_na_tela(["Escolha até 4 dezenas", "Dezenas ("], tree=tree, contem=True):
-            logging.info("🔢 Alternando para a aba 'Dezenas do titulo'...")
-            if not clicar_por_texto("Dezenas do titulo", timeout=5, contem=True, delay_pos=1.5):
-                logging.warning("⚠️ Aba 'Dezenas do titulo' não encontrada no XML.")
-                return False
-            tree = dump_ui_xml()
-            if tree is None:
-                return False
+        def _listar_edits(arvore):
+            if arvore is None:
+                return []
+            eds = [
+                el for el in arvore.iter("node")
+                if "EditText" in el.attrib.get("class", "") and el.attrib.get("bounds")
+            ]
+            eds.sort(key=lambda el: parse_bounds(el.attrib["bounds"])[0])
+            return eds
 
-        edit_texts = [
-            el for el in tree.iter("node")
-            if "EditText" in el.attrib.get("class", "") and el.attrib.get("bounds")
-        ]
-        edit_texts.sort(key=lambda el: parse_bounds(el.attrib["bounds"])[0])
+        edit_texts = _listar_edits(tree)
+        if len(edit_texts) < 4 or not existe_texto_na_tela(["Escolha até 4 dezenas", "Dezenas ("], tree=tree, contem=True):
+            for tent_aba in range(2):
+                logging.info(f"🔢 Alternando para a aba 'Dezenas do titulo' (tentativa {tent_aba + 1}/2)...")
+                # Dispensa eventual overlay ('mãozinha') antes de clicar na aba
+                tap_adb(720, 1600, random_offset=5)
+                sleep(1.0)
+                if not clicar_por_texto("Dezenas do titulo", timeout=5, contem=True, delay_pos=1.5):
+                    logging.warning("⚠️ Aba 'Dezenas do titulo' não encontrada no XML.")
+                    continue
+                tree = dump_ui_xml()
+                edit_texts = _listar_edits(tree)
+                if len(edit_texts) >= 4:
+                    break
+
         if len(edit_texts) < 4:
             logging.warning(f"⚠️ Esperados 4 campos EditText para filtro, encontrados {len(edit_texts)}.")
-            return False
+            return "FALHA_ABA"
 
         atuais = [el.attrib.get("text", "").strip().zfill(2) for el in edit_texts[:4]]
         alvo = [str(d).strip().zfill(2) for d in dezenas_4]
@@ -648,8 +659,17 @@ class AutomacaoADB:
             # Se estiver no modo 'filtro_4', garante aba 'Dezenas do titulo' e os 4 números preenchidos
             if cfg_atual.get("modo_busca") == "filtro_4":
                 nums_raw = [p.strip() for p in str(cfg_atual.get("numeros_filtro", "")).split(",") if p.strip()]
-                if len(nums_raw) == 4 and self._garantir_aba_dezenas_e_filtro(tree, nums_raw):
-                    continue
+                if len(nums_raw) == 4:
+                    res_aba = self._garantir_aba_dezenas_e_filtro(tree, nums_raw)
+                    if res_aba == "FALHA_ABA":
+                        falhas_seguidas += 1
+                        if falhas_seguidas > 5:
+                            logging.error("❌ Não foi possível abrir a aba 'Dezenas do titulo' após múltiplas tentativas.")
+                            return "VOLTOU_TELA_ANTERIOR"
+                        sleep(1.5)
+                        continue
+                    if res_aba is True:
+                        continue
 
             dados_cartela = extrair_cartela_xml(tree)
 
