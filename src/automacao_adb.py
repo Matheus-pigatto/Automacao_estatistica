@@ -545,6 +545,13 @@ class AutomacaoADB:
         atuais = [el.attrib.get("text", "").strip().zfill(2) for el in edit_texts[:4]]
         alvo = [str(d).strip().zfill(2) for d in dezenas_4]
         if atuais == alvo:
+            no_lupa_pendente = encontrar_no_xml(tree, "\ue8b6", contem=False)
+            if no_lupa_pendente is not None:
+                _, _, _, _, bx, by = parse_bounds(no_lupa_pendente.attrib["bounds"])
+                logging.info(f"🔍 Números {alvo} já preenchidos; clicando na lupa Buscar em ({bx}, {by})...")
+                tap_adb(bx, by, random_offset=0)
+                sleep(2.0)
+                return True
             return False
 
         logging.info(f"✏️ Preenchendo filtro de 4 dezenas: {alvo} (atual={atuais})...")
@@ -572,7 +579,14 @@ class AutomacaoADB:
             escrever_texto_adb(dez)
             sleep(0.25)
 
-        clicar_atualizar_cartela(tree, duplo_clique=False)
+        tree_pos_fill = dump_ui_xml()
+        no_lupa = encontrar_no_xml(tree_pos_fill, "\ue8b6", contem=False) if tree_pos_fill is not None else None
+        if no_lupa is not None:
+            _, _, _, _, bx, by = parse_bounds(no_lupa.attrib["bounds"])
+            logging.info(f"🔍 Clicando na lupa Buscar em ({bx}, {by})...")
+            tap_adb(bx, by, random_offset=0)
+        else:
+            clicar_atualizar_cartela(tree_pos_fill or tree, duplo_clique=False)
         sleep(2.0)
         return True
 
