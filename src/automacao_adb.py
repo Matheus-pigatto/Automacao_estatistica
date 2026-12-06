@@ -217,12 +217,15 @@ class AutomacaoADB:
             tree_atual = dump_ui_xml()
             if tree_atual is None:
                 continue
+            abas_nav = {"home", "meus títulos", "carrinho", "ganhadores", "mais"}
             for el in tree_atual.iter("node"):
                 if el.attrib.get("selected") == "true" or el.attrib.get("checked") == "true":
+                    desc = (el.attrib.get("content-desc") or el.attrib.get("text") or "").strip()
+                    if desc.lower() in abas_nav:
+                        continue
                     _, y1, _, y2, cx, cy = parse_bounds(el.attrib.get("bounds", ""))
                     if y2 > y1 and min_y <= cy <= max_y:
-                        desc = el.attrib.get("content-desc") or el.attrib.get("text") or "item selecionado"
-                        logging.info(f"🧹 Item pré-selecionado no card '{nome_card}' ('{desc}'). Desmarcando em ({cx}, {cy})...")
+                        logging.info(f"🧹 Item pré-selecionado no card '{nome_card}' ('{desc or 'item selecionado'}'). Desmarcando em ({cx}, {cy})...")
                         tap_adb(cx, cy, random_offset=0)
                         sleep(1.0)
                         break
@@ -457,7 +460,45 @@ class AutomacaoADB:
                 logging.warning(f"⚠️ Título {i} não foi confirmado.")
                 return False
 
+        # Todos os títulos foram escolhidos; finaliza no modal 'Complete seu pedido' para gerar o PIX
+        tree_fim = dump_ui_xml(tentativas=2)
+        if tree_fim is not None and existe_texto_na_tela("Complete seu pedido", tree=tree_fim, contem=True):
+            logging.info("🧾 Todos os títulos confirmados. Aceitando termos e gerando PIX em 'Complete seu pedido'...")
+            clicar_por_texto("Li e aceito", timeout=3, contem=True, delay_pos=1.0)
+            if clicar_por_texto("Confirmar", timeout=5, contem=False, classe="ViewGroup", delay_pos=3.0):
+                self._capturar_e_notificar_pix()
+
         return True
+
+    def _capturar_e_notificar_pix(self) -> None:
+        """Aguarda a tela 'Pague com Pix', tenta extrair o código via QR/XML e notifica."""
+        for _ in range(4):
+            tree_pix = dump_ui_xml(tentativas=1)
+            if existe_texto_na_tela("Pague com Pix", tree=tree_pix, contem=True):
+                break
+            sleep(1.5)
+
+        codigo_pix = ""
+        try:
+            import cv2
+            ss_path = capturar_cartela_android()
+            if ss_path:
+                img = cv2.imread(ss_path)
+                if img is not None:
+                    val, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
+                    if val:
+                        codigo_pix = val.strip()
+        except Exception as e:
+            logging.debug(f"Aviso ao decodificar QR PIX: {e}")
+
+        if codigo_pix:
+            logging.info(f"💠 PIX gerado com sucesso! Código: {codigo_pix}")
+            self.reportar_estado(100, f"💠 PIX gerado! Código pronto para pagamento.")
+            self.telegram.enviar_mensagem(f"💠 <b>PIX gerado para pagamento!</b>\n<code>{codigo_pix}</code>")
+        else:
+            logging.info("💠 Tela 'Pague com Pix' aberta. Aguardando pagamento manual no aplicativo.")
+            self.reportar_estado(100, "💠 Tela 'Pague com Pix' aberta para pagamento manual.")
+            self.telegram.enviar_mensagem("💠 <b>Pedido confirmado!</b> Tela <i>Pague com Pix</i> aberta no aplicativo.")
 
     def _extrair_texto_aviso(self, tree) -> str:
         """Extrai o texto legível do modal de aviso/espera no XML."""
@@ -703,6 +744,7 @@ class AutomacaoADB:
 
     def processar_ciclo_ia(self, titulo_idx: int = 1, qtd_total: int = 1) -> bool:
         """Lê cartelas via XML, avalia com Monte Carlo RAG e troca até aprovar ou o usuário encerrar."""
+        self._ultimo_filtro_4_visual = None
         tentativas = 0
         cartelas_ate_aviso = 0
         falhas_seguidas = 0
@@ -927,14 +969,12 @@ class AutomacaoADB:
             decisao = self.gerir_decisao_cartela(dados_para_decisao, stats_precalculado=stats_para_decisao)
 
             if decisao == "COMPRAR":
-                logging.info("🔥 CARTELA APROVADA! Dispensando mãozinha e confirmando título via XML...")
+                logging.info("🔥 CARTELA APROVADA! Confirmando título via XML...")
                 confirmou = False
                 for tent_conf in range(3):
-                    tap_adb(720, 1600, random_offset=5)
-                    sleep(1.0)
                     if clicar_por_texto(
                         ["Confirmar e escolher próximo", "Confirmar e finalizar", "Confirmar"],
-                        timeout=6,
+                        timeout=4,
                         contem=True,
                         delay_pos=2.5,
                     ):
@@ -945,7 +985,9 @@ class AutomacaoADB:
                             return "REINICIAR_FLUXO"
                         confirmou = True
                         break
-                    logging.warning(f"⚠️ Botão 'Confirmar' não apareceu (tentativa {tent_conf + 1}/3). Repetindo limpeza...")
+                    logging.warning(f"⚠️ Botão 'Confirmar' não apareceu (tentativa {tent_conf + 1}/3). Dispensando overlay...")
+                    tap_adb(720, 950, random_offset=5)
+                    sleep(1.0)
                 return confirmou
 
             # Toca antes para limpar a mãozinha, aguarda 1.5s, faz o duplo clique em ↻ (0.5s entre cliques) e aguarda 1.5s
