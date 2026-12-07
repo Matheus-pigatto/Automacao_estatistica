@@ -74,11 +74,41 @@ class AutomacaoADB:
             logging.error(f"❌ Erro ao carregar credenciais: {e}")
             return "", ""
 
+    def dispensar_avisos_iniciais(self, max_tentativas: int = 3) -> int:
+        """Fecha quaisquer pop-ups/avisos exibidos ao abrir o aplicativo ou entre telas."""
+        fechados = 0
+        for _ in range(max_tentativas):
+            tree = dump_ui_xml(tentativas=1)
+            if tree is None:
+                break
+            tem_alerta = existe_texto_na_tela(
+                ["Ops!", "Autorização negada", "não foi possível", "sessão expirada", "Atenção", "Aviso"],
+                tree=tree,
+                contem=True,
+            )
+            if tem_alerta:
+                if clicar_por_texto(["Agora não", "Entendi", "OK", "Fechar"], timeout=2, classe="ViewGroup", contem=True, delay_pos=1.2):
+                    fechados += 1
+                    continue
+            if clicar_por_texto(["Agora não", "Entendi", "Pular", "Depois"], timeout=1, contem=True, delay_pos=1.2):
+                fechados += 1
+                continue
+            # Fecha botão 'Fechar' de pop-ups centrais (acima do rodapé do modal) quando não estiver em 'Complete seu pedido'
+            if not existe_texto_na_tela("Complete seu pedido", tree=tree, contem=True):
+                if clicar_por_texto("Fechar", timeout=1, contem=False, classe="ViewGroup", max_y=2200, delay_pos=1.2):
+                    fechados += 1
+                    continue
+            break
+        if fechados > 0:
+            logging.info(f"🧹 {fechados} aviso(s) inicial(is) fechado(s).")
+        return fechados
+
     def garantir_tela_inicial(self) -> str:
         """
         Verifica em qual tela o app está: 'CARTELA', 'CARRINHO' (Quero 1/2/4) ou 'HOME'.
         Se estiver em outra tela intermediária, tenta voltar para a Home.
         """
+        self.dispensar_avisos_iniciais()
         for tentativa in range(5):
             tree = dump_ui_xml()
             if existe_texto_na_tela(["Ops!", "Autorização negada", "não foi possível", "sessão expirada"], tree=tree, contem=True):
@@ -353,6 +383,13 @@ class AutomacaoADB:
         if not ja_expandido:
             no_num = self._rolar_modal_ate_visivel("Número do titulo", contem=True)
             if no_num is None:
+                tree_err = dump_ui_xml(tentativas=1)
+                if existe_texto_na_tela(["Acesse sua conta", "Número do CPF"], tree=tree_err, contem=True):
+                    logging.warning("🔐 Login solicitado ao abrir pedido. Realizando login...")
+                    if self.realizar_login():
+                        return "VOLTOU_TELA_ANTERIOR"
+                if self.dispensar_avisos_iniciais() > 0:
+                    return "VOLTOU_TELA_ANTERIOR"
                 logging.error("❌ Seção 'Número do titulo' não encontrada no modal.")
                 return False
 
@@ -1135,6 +1172,7 @@ def main():
         return
 
     robo = AutomacaoADB(rag_sorteios)
+    robo.dispensar_avisos_iniciais()
     logging.info("🚀 Motor de Automação XML pronto e aguardando comando do Dashboard...")
 
     while True:
