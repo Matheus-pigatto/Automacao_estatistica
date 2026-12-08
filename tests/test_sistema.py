@@ -266,3 +266,26 @@ def test_adb_limites_cards_e_qtd_modal():
 
     qtd_modal = robo._extrair_qtd_modal_pedido(ET.ElementTree(ET.fromstring(xml_modal)))
     assert qtd_modal == 3
+
+
+def test_adb_deteccao_travamento_ou_ram():
+    from automacao_adb import AutomacaoADB
+
+    robo = AutomacaoADB(rag_sorteios=None)
+    xml_ram = """<?xml version="1.0" encoding="UTF-8"?>
+    <hierarchy rotation="0">
+      <node text="Pouca memória RAM disponível" package="android" class="android.widget.TextView" bounds="[100,900][1340,960]" />
+      <node text="OK" package="android" class="android.widget.Button" bounds="[500,1100][940,1180]" />
+    </hierarchy>"""
+    xml_launcher = """<?xml version="1.0" encoding="UTF-8"?>
+    <hierarchy rotation="0">
+      <node text="Vale Cap" package="com.android.launcher3" class="android.widget.TextView" bounds="[50,100][180,200]" />
+    </hierarchy>"""
+    xml_app_ok = """<?xml version="1.0" encoding="UTF-8"?>
+    <hierarchy rotation="0">
+      <node text="Participe e Concorra" package="com.ideamaker.valecap" class="android.widget.TextView" bounds="[24,2378][1416,2450]" />
+    </hierarchy>"""
+
+    assert robo._verificar_travamento_ou_ram(ET.ElementTree(ET.fromstring(xml_ram))) is True
+    assert robo._verificar_travamento_ou_ram(ET.ElementTree(ET.fromstring(xml_launcher))) is True
+    assert robo._verificar_travamento_ou_ram(ET.ElementTree(ET.fromstring(xml_app_ok))) is False

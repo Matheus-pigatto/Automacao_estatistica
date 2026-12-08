@@ -22,6 +22,7 @@ from adb_manipulation import (
 from image_read import extrair_cartela_ocr_1440
 from config import (
     ADB_DEVICE,
+    ANDROID_APP_PACKAGE,
     ARVORE_DECISAO,
     DB_DIR,
     RAG_DIR,
@@ -103,6 +104,54 @@ class AutomacaoADB:
             logging.info(f"🧹 {fechados} aviso(s) inicial(is) fechado(s).")
         return fechados
 
+    def _verificar_travamento_ou_ram(self, tree) -> bool:
+        """Detecta diálogo do sistema de baixa memória RAM / app travado / queda para o launcher."""
+        if tree is None:
+            return False
+        if existe_texto_na_tela(
+            [
+                "memória",
+                "pouca memória",
+                "memória insuficiente",
+                "low memory",
+                "não está respondendo",
+                "isn't responding",
+                "has stopped",
+                "parou",
+                "fechar app",
+                "close app",
+            ],
+            tree=tree,
+            contem=True,
+        ):
+            return True
+
+        pacotes = {
+            el.attrib.get("package", "").strip()
+            for el in tree.iter("node")
+            if el.attrib.get("package", "").strip()
+        }
+        if pacotes and ANDROID_APP_PACKAGE not in pacotes:
+            return True
+        return False
+
+    def _reiniciar_app_por_travamento(self, motivo: str) -> str:
+        """Fecha aviso do emulador (OK), encerra o app travado, reabre e reinicia do zero preservando os testes de hoje."""
+        from adb_manipulation import _run_adb
+
+        logging.error(f"💥 {motivo} Fechando aviso/app e reiniciando do início (mantendo testes de hoje)...")
+        self.reportar_estado(5, f"💥 {motivo} Reiniciando aplicativo...")
+        self.telegram.enviar_mensagem(
+            f"💥 <b>{motivo}</b>\nFechando aviso do emulador e reiniciando o app do início (contagem de hoje preservada)."
+        )
+        clicar_por_texto(["OK", "Fechar app", "Close app", "Entendi"], timeout=2, contem=True, delay_pos=1.2)
+        _run_adb(["shell", "am", "force-stop", ANDROID_APP_PACKAGE])
+        sleep(2.0)
+        abrir_app_android()
+        sleep(3.0)
+        self.dispensar_avisos_iniciais()
+        return "REINICIAR_APP"
+
     def garantir_tela_inicial(self) -> str:
         """
         Verifica em qual tela o app está: 'CARTELA', 'CARRINHO' (Quero 1/2/4) ou 'HOME'.
@@ -111,6 +160,9 @@ class AutomacaoADB:
         self.dispensar_avisos_iniciais()
         for tentativa in range(5):
             tree = dump_ui_xml()
+            if self._verificar_travamento_ou_ram(tree):
+                self._reiniciar_app_por_travamento("Baixa memória RAM / app fechado na inicialização.")
+                tree = dump_ui_xml()
             if existe_texto_na_tela(["Ops!", "Autorização negada", "não foi possível", "sessão expirada"], tree=tree, contem=True):
                 logging.warning("⚠️ Pop-up de erro detectado em garantir_tela_inicial(). Fechando...")
                 clicar_por_texto(["Entendi", "OK", "Fechar"], timeout=2, classe="ViewGroup", contem=True, delay_pos=1.5)
@@ -491,7 +543,7 @@ class AutomacaoADB:
                 return False
 
             aprovado = self.processar_ciclo_ia(titulo_idx=i, qtd_total=qtd_total)
-            if aprovado in ("REINICIAR_FLUXO", "VOLTOU_TELA_ANTERIOR"):
+            if aprovado in ("REINICIAR_FLUXO", "VOLTOU_TELA_ANTERIOR", "REINICIAR_APP"):
                 return aprovado
             if not aprovado:
                 logging.warning(f"⚠️ Título {i} não foi confirmado.")
@@ -805,10 +857,12 @@ class AutomacaoADB:
                         continue
                 falhas_seguidas += 1
                 if falhas_seguidas > 5:
-                    logging.error("❌ Múltiplas falhas ao ler XML da tela.")
-                    return False
+                    return self._reiniciar_app_por_travamento("Aplicativo travado / sem resposta XML.")
                 sleep(1.5)
                 continue
+
+            if self._verificar_travamento_ou_ram(tree):
+                return self._reiniciar_app_por_travamento("Aviso de baixa memória RAM / aplicativo fechou.")
 
             # Trata pop-up de erro genérico do app (ex.: 'Ops!', 'Autorização negada!', 'Erro')
             if existe_texto_na_tela(["Ops!", "Autorização negada", "não foi possível", "sessão expirada"], tree=tree, contem=True):
@@ -909,8 +963,7 @@ class AutomacaoADB:
                     )
                     tap_adb(720, 1600, random_offset=10)
                     if falhas_seguidas > 5:
-                        logging.error("❌ Múltiplas falhas consecutivas na leitura da cartela.")
-                        return False
+                        return self._reiniciar_app_por_travamento("Falha contínua na leitura da cartela / app travado.")
                     sleep(1.5)
                     continue
 
@@ -1201,6 +1254,11 @@ def main():
                         resultado = robo.iniciar_por_dashboard()
                     else:
                         resultado = False
+
+                if resultado == "REINICIAR_APP":
+                    logging.info("🔄 Aplicativo reiniciado após travamento/baixa RAM. Retomando rotina do início (preservando testes de hoje)...")
+                    sleep(2.0)
+                    continue
 
                 if resultado == "VOLTOU_TELA_ANTERIOR":
                     logging.info("🔄 App voltou para tela anterior (Carrinho/Home/Modal). Retomando fluxo sem espera...")
