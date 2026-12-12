@@ -27,8 +27,12 @@ class AbaRobo:
         if not os.path.exists(self.LOG_FILE):
             return "Nenhum log registrado ainda. Inicie uma busca para acompanhar em tempo real."
         try:
-            with open(self.LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
-                linhas = f.readlines()
+            tam = os.path.getsize(self.LOG_FILE)
+            with open(self.LOG_FILE, "rb") as f:
+                if tam > 16384:
+                    f.seek(tam - 16384)
+                bloco = f.read().decode("utf-8", errors="replace")
+            linhas = bloco.splitlines(keepends=True)
             return "".join(linhas[-qtd:]) or "Log vazio."
         except Exception as e:
             return f"Erro ao ler log: {e}"

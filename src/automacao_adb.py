@@ -41,11 +41,27 @@ from database import (
 from db.rag import SorteioRAG
 from telegram_bot import TelegramBot
 
+class _WindowsSafeRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler que evita WinError 32 caso outro processo esteja lendo robo.log."""
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+        except PermissionError:
+            if self.stream:
+                self.stream.close()
+                self.stream = None  # type: ignore[assignment]
+            with open(self.baseFilename, "w", encoding=self.encoding or "utf-8"):
+                pass
+            if not self.delay:
+                self.stream = self._open()
+
+
 LOG_FILE = os.path.join(DB_DIR, "robo.log")
 os.makedirs(DB_DIR, exist_ok=True)
 _handlers = [
     logging.StreamHandler(),
-    RotatingFileHandler(LOG_FILE, maxBytes=1_500_000, backupCount=2, encoding="utf-8"),
+    _WindowsSafeRotatingFileHandler(LOG_FILE, maxBytes=1_500_000, backupCount=2, encoding="utf-8"),
 ]
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s", handlers=_handlers)
 
