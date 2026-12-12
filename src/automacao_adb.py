@@ -565,40 +565,69 @@ class AutomacaoADB:
                 logging.warning(f"⚠️ Título {i} não foi confirmado.")
                 return False
 
-        # Todos os títulos foram escolhidos; finaliza no modal 'Complete seu pedido' para gerar o PIX
-        tree_fim = dump_ui_xml(tentativas=2)
-        if tree_fim is not None and existe_texto_na_tela("Complete seu pedido", tree=tree_fim, contem=True):
-            logging.info("🧾 Todos os títulos confirmados. Aceitando termos e gerando PIX em 'Complete seu pedido'...")
-            clicar_por_texto("Li e aceito", timeout=3, contem=True, delay_pos=1.0)
-            if clicar_por_texto("Confirmar", timeout=5, contem=False, classe="ViewGroup", delay_pos=3.0):
-                self._capturar_e_notificar_pix()
-
+        self._finalizar_pedido_pix()
         return True
 
+    def _finalizar_pedido_pix(self) -> None:
+        """No modal 'Complete seu pedido', seleciona Pix, aceita os termos e confirma para gerar o PIX."""
+        tree_fim = dump_ui_xml(tentativas=3)
+        if tree_fim is None or not existe_texto_na_tela("Complete seu pedido", tree=tree_fim, contem=True):
+            return
+
+        logging.info("🧾 Todos os títulos confirmados. Selecionando Pix, aceitando termos e confirmando pedido...")
+        self.reportar_estado(92, "🧾 Finalizando pedido e selecionando pagamento via PIX...")
+
+        # Garante forma de pagamento PIX caso ainda não esteja selecionada
+        if not existe_texto_na_tela("PIX", tree=tree_fim, contem=False):
+            clicar_por_texto("Pix", timeout=3, contem=True, classe="ViewGroup", delay_pos=1.0)
+            tree_fim = dump_ui_xml(tentativas=2) or tree_fim
+
+        # Aceita os termos de adesão caso o checkbox ainda esteja visível/desmarcado
+        no_li = encontrar_no_xml(tree_fim, "Li e aceito", classe="ViewGroup", contem=True)
+        if no_li is not None and no_li.attrib.get("checked") != "true":
+            _, _, _, _, lx, ly = parse_bounds(no_li.attrib["bounds"])
+            tap_adb(lx, ly, random_offset=0)
+            sleep(1.0)
+
+        if clicar_por_texto("Confirmar", timeout=5, contem=False, classe="ViewGroup", delay_pos=3.0):
+            self._capturar_e_notificar_pix()
+        else:
+            logging.warning("⚠️ Botão 'Confirmar' não encontrado em 'Complete seu pedido'.")
+
     def _capturar_e_notificar_pix(self) -> None:
-        """Aguarda a tela 'Pague com Pix', tenta extrair o código via QR/XML e notifica."""
+        """Aguarda a tela 'Pague com Pix', tenta extrair o código via XML/QR e notifica."""
+        codigo_pix = ""
         for _ in range(4):
             tree_pix = dump_ui_xml(tentativas=1)
-            if existe_texto_na_tela("Pague com Pix", tree=tree_pix, contem=True):
-                break
+            if tree_pix is not None:
+                for el in tree_pix.iter("node"):
+                    for attr in ("text", "content-desc"):
+                        val_txt = el.attrib.get(attr, "").strip()
+                        if val_txt.startswith("000201") and len(val_txt) > 30:
+                            codigo_pix = val_txt
+                            break
+                    if codigo_pix:
+                        break
+                if existe_texto_na_tela("Pague com Pix", tree=tree_pix, contem=True) or codigo_pix:
+                    break
             sleep(1.5)
 
-        codigo_pix = ""
-        try:
-            import cv2
-            ss_path = capturar_cartela_android()
-            if ss_path:
-                img = cv2.imread(ss_path)
-                if img is not None:
-                    val, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
-                    if val:
-                        codigo_pix = val.strip()
-        except Exception as e:
-            logging.debug(f"Aviso ao decodificar QR PIX: {e}")
+        if not codigo_pix:
+            try:
+                import cv2
+                ss_path = capturar_cartela_android()
+                if ss_path:
+                    img = cv2.imread(ss_path)
+                    if img is not None:
+                        val, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
+                        if val:
+                            codigo_pix = val.strip()
+            except Exception as e:
+                logging.debug(f"Aviso ao decodificar QR PIX: {e}")
 
         if codigo_pix:
             logging.info(f"💠 PIX gerado com sucesso! Código: {codigo_pix}")
-            self.reportar_estado(100, f"💠 PIX gerado! Código pronto para pagamento.")
+            self.reportar_estado(100, "💠 PIX gerado! Código pronto para pagamento.")
             self.telegram.enviar_mensagem(f"💠 <b>PIX gerado para pagamento!</b>\n<code>{codigo_pix}</code>")
         else:
             logging.info("💠 Tela 'Pague com Pix' aberta. Aguardando pagamento manual no aplicativo.")
@@ -1125,36 +1154,15 @@ class AutomacaoADB:
 
             logging.info(
                 f"🔥 Cartela BOA encontrada (Título {titulo} | Média RAG: {media:.2f} | "
-                f"Score: {stats.get('weighted_score', 0):.1f})! Aguardando decisão (Streamlit ou Telegram)..."
+                f"Score: {stats.get('weighted_score', 0):.1f})! Compra automática acionada!"
             )
-            self.comunicar_dashboard({"titulo": titulo, "dezenas": dezenas}, stats)
-            self.telegram.enviar_cartela_aprovacao(titulo, dezenas, stats)
-
-            while True:
-                sleep(1.5)
-                # 1. Verifica decisão pelo Telegram (celular)
-                decisao_tg = self.telegram.verificar_decisao(titulo)
-                if decisao_tg in ("ACEITO", "DESISTIDO"):
-                    limpar_aprovacao_pendente()
-                    if decisao_tg == "ACEITO":
-                        salvar_log_decisao(titulo, dezenas, stats, "Comprado_Telegram")
-                        return "COMPRAR"
-                    salvar_log_decisao(titulo, dezenas, stats, "Desistido_Telegram")
-                    return "PROXIMA"
-
-                # 2. Verifica decisão pelo Dashboard Streamlit (via SQLite)
-                dados = obter_aprovacao_pendente()
-                if dados:
-                    if dados.get("status") == "ACEITO":
-                        salvar_log_decisao(titulo, dezenas, stats, "Comprado")
-                        limpar_aprovacao_pendente()
-                        self.telegram.enviar_mensagem(f"✅ Título <code>{titulo}</code> aprovado pelo Dashboard!")
-                        return "COMPRAR"
-                    if dados.get("status") == "DESISTIDO":
-                        salvar_log_decisao(titulo, dezenas, stats, "Desistido_Usuario")
-                        limpar_aprovacao_pendente()
-                        self.telegram.enviar_mensagem(f"❌ Título <code>{titulo}</code> descartado pelo Dashboard.")
-                        return "PROXIMA"
+            salvar_log_decisao(titulo, dezenas, stats, "Comprado_Auto")
+            limpar_aprovacao_pendente()
+            self.telegram.enviar_mensagem(
+                f"🔥 <b>Cartela aprovada e compra iniciada!</b>\n"
+                f"Título: <code>{titulo}</code>\nMédia RAG: <b>{media:.2f}</b> | Score: <b>{stats.get('weighted_score', 0):.1f}</b>"
+            )
+            return "COMPRAR"
 
         except Exception as e:
             logging.error(f"❌ Erro crítico na análise da cartela: {e}")
@@ -1263,6 +1271,8 @@ def main():
                 if tela == "CARTELA":
                     qtd = int(cfg_loop.get("quantidade", 1))
                     resultado = robo.processar_ciclo_ia(titulo_idx=1, qtd_total=qtd)
+                    if resultado is True:
+                        robo._finalizar_pedido_pix()
                 elif tela == "CARRINHO":
                     resultado = robo.iniciar_por_dashboard()
                 else:
