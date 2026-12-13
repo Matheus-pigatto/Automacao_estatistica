@@ -136,6 +136,9 @@ class AutomacaoADB:
                 "parou",
                 "fechar app",
                 "close app",
+                "valor alterado",
+                "feche a aplicação",
+                "abra novamente",
             ],
             tree=tree,
             contem=True,
@@ -397,8 +400,28 @@ class AutomacaoADB:
         if not clicar_por_texto("Continuar", timeout=10, delay_pos=2.5):
             return False
 
-        # Confirma se o modal 'Complete seu pedido' não somou pré-seleções indesejadas
+        # Verifica se após clicar em 'Continuar' apareceu aviso (ex.: alteração de valor / erro / sessão)
         tree_modal = dump_ui_xml()
+        if tree_modal is not None:
+            if existe_texto_na_tela(["valor alterado", "feche a aplicação", "abra novamente"], tree=tree_modal, contem=True):
+                logging.warning("⚠️ Aviso pós-Continuar: valor alterado / necessidade de reiniciar o app.")
+                clicar_por_texto("Fechar", timeout=2, contem=False, classe="ViewGroup", delay_pos=1.2)
+                return self._reiniciar_app_por_travamento("Aviso pós-Continuar (valor alterado / reiniciar app).")
+
+            if existe_texto_na_tela(
+                ["Ops!", "Autorização negada", "não foi possível", "sessão expirada", "Atenção", "Aviso"],
+                tree=tree_modal,
+                contem=True,
+            ):
+                logging.warning("⚠️ Pop-up de aviso detectado após clicar em 'Continuar'. Fechando...")
+                clicar_por_texto(["Entendi", "OK", "Fechar"], timeout=3, classe="ViewGroup", contem=True, delay_pos=1.5)
+                return "VOLTOU_TELA_ANTERIOR"
+
+            if not existe_texto_na_tela("Complete seu pedido", tree=tree_modal, contem=True):
+                if self.dispensar_avisos_iniciais() > 0:
+                    return "VOLTOU_TELA_ANTERIOR"
+
+        # Confirma se o modal 'Complete seu pedido' não somou pré-seleções indesejadas
         qtd_modal = self._extrair_qtd_modal_pedido(tree_modal)
         if qtd_modal is not None and qtd_modal != qtd:
             logging.error(
@@ -432,7 +455,10 @@ class AutomacaoADB:
         qtd = int(config.get("quantidade", 1))
         logging.info(f"🎯 Iniciando missão via XML: {tipo} | {qtd} título(s)")
 
-        if not self.selecionar_quantidade(tipo, qtd):
+        res_sel = self.selecionar_quantidade(tipo, qtd)
+        if res_sel in ("REINICIAR_APP", "VOLTOU_TELA_ANTERIOR"):
+            return res_sel
+        if not res_sel:
             return False
 
         return self.analisar_e_escolher_titulos(tipo, qtd)

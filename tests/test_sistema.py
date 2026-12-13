@@ -285,7 +285,13 @@ def test_adb_deteccao_travamento_ou_ram():
     <hierarchy rotation="0">
       <node text="Participe e Concorra" package="com.ideamaker.valecap" class="android.widget.TextView" bounds="[24,2378][1416,2450]" />
     </hierarchy>"""
+    xml_valor_alterado = """<?xml version="1.0" encoding="UTF-8"?>
+    <hierarchy rotation="0">
+      <node text="A partir de 13/12/2026 00:00 o produto Vale Cap teve seu valor alterado, feche a aplicação e abra novamente." package="com.ideamaker.valecap" class="android.widget.TextView" bounds="[24,1208][1416,1280]" />
+      <node content-desc="Fechar" package="com.ideamaker.valecap" class="android.view.ViewGroup" bounds="[24,1328][1416,1400]" />
+    </hierarchy>"""
 
     assert robo._verificar_travamento_ou_ram(ET.ElementTree(ET.fromstring(xml_ram))) is True
     assert robo._verificar_travamento_ou_ram(ET.ElementTree(ET.fromstring(xml_launcher))) is True
+    assert robo._verificar_travamento_ou_ram(ET.ElementTree(ET.fromstring(xml_valor_alterado))) is True
     assert robo._verificar_travamento_ou_ram(ET.ElementTree(ET.fromstring(xml_app_ok))) is False
